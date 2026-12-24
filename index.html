@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VCF 8031 Emulator</title>
+<style>
+body{margin:0;background:#15181c;color:#d8dee6;font:14px system-ui,sans-serif;padding:16px;max-width:900px;margin:auto}
+h1{font-size:18px;margin:0 0 8px}
+#term{background:#050805;color:#5cf27a;font:15px/1.3 Consolas,Menlo,monospace;height:60vh;overflow:auto;padding:10px;border:1px solid #333;border-radius:6px;white-space:pre-wrap;word-break:break-all;outline:none;margin:0}
+#term:focus{border-color:#5cf27a}
+#cur{background:#5cf27a;color:#050805}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+button,label.btn{background:#2a3038;color:#d8dee6;border:1px solid #444c57;border-radius:5px;padding:5px 10px;cursor:pointer;font:inherit}
+.pin{display:inline-flex;flex-direction:column;align-items:center;gap:3px;font-size:11px}
+.led{width:14px;height:14px;border-radius:50%;background:#401515}.led.on{background:#ff4b3e;box-shadow:0 0 8px #ff4b3e}
+details{margin-top:10px}code{background:#242930;padding:1px 4px;border-radius:3px}
+[hidden]{display:none!important}
+[hidden]{display:none!important}
+</style></head><body>
+<h1>VCF 8031 Computer: emulator (base board)</h1>
+<div class="row">
+<button id="reset">Reset button</button><button id="power">Power cycle</button><button id="brk">Ctrl-C (stop program)</button>
+<label class="btn">Load .bas file<input id="file" type="file" hidden></label>
+<select id="demo"><option value="">Load a demo...</option></select><button id="save">Save session text</button>
+<label><input type="checkbox" id="turbo"> Turbo (10x)</label><span id="status"></span>
+</div>
+<div class="row" id="romrow"><b>First, load the ROM:</b> <label class="btn">Choose BASIC-51_1_2a.bin<input id="rom" type="file" accept=".bin" hidden></label> Get it from the <a style="color:#8cf" href="https://github.com/channelmaniac/VCF_8031/tree/main/Software" target="_blank" rel="noopener">VCF_8031 Software folder</a>.</div>
+<pre id="term" tabindex="0"></pre>
+<div class="row"><b>Port 1 (CN1)</b><span id="pins" class="row"></span>
+<button id="i0">Hold INT0</button><button id="i1">Hold INT1</button></div>
+<details open><summary>Getting started</summary>
+<p>Click the screen and press <b>space</b>. BASIC measures the space to set its baud rate, as on the real board.</p>
+<p>Try <code>PRINT MTOP</code>, <code>PRINT XTAL</code>, then type a program with line numbers and <code>RUN</code> it. <code>LIST</code> shows it, <code>NEW</code> erases it. Ctrl-C stops a running program.</p>
+<p>Port 1: <code>PORT1=0AAH</code> sets the LEDs. Untick a box to pull that pin low, then <code>PRINT PORT1</code>. The LEDs and boxes are stand-ins for whatever you wire to CN1.</p>
+<p>You can paste programs straight in. Typing is paced for you here; the real board needs a transmit delay in Tera Term.</p>
+<p>Programs are lost on reset or when you close the page, so keep them in a text file.</p></details>
+<script>
+// 8031 + VCF-8031 board model. One step() = one instruction; returns machine cycles (crystal/12).
+function Board(rom){
+  const iram=new Uint8Array(128), sfr=new Uint8Array(128), xram=new Uint8Array(32768);
+  const ACC=0xE0,B=0xF0,PSW=0xD0,SP=0x81,DPL=0x82,DPH=0x83,PCON=0x87,TCON=0x88,TMOD=0x89,TL0=0x8A,TL1=0x8B,TH0=0x8C,TH1=0x8D,
+        P1=0x90,SCON=0x98,SBUF=0x99,P2=0xA0,IE=0xA8,P3=0xB0,IP=0xB8;
+  const me={pc:0,cycles:0,iram,sfr,xram,onTx:null,p1in:0xFF,int0:1,int1:1};
+  let inServ=[false,false], block=false;
+  let rxQ=[], rx=null, rxData=0, tx=null, t1ovf=0;
+  const G=a=>sfr[a-128], S=(a,v)=>{sfr[a-128]=v};
+  me.reset=function(){ sfr.fill(0); S(SP,7); S(P1,255); S(P2,255); S(P3,255); S(0x80,255); me.pc=0; inServ=[false,false]; rxQ=[]; rx=null; tx=null; block=false; };
+  me.powerOn=function(){ iram.fill(0); xram.fill(0); me.reset(); };
+  me.send=function(c){ rxQ.push(c&255); };
+  me.rxBusy=function(){ return rx!==null||rxQ.length>0; };
+  const code=a=>a<0x2000?rom[a]:(a<0x8000?xram[a]:0xFF);
+  const xrd=a=>a<0x8000?xram[a]:0xFF, xwr=(a,v)=>{ if(a<0x8000) xram[a]=v; };
+  const rxPin=()=>{ if(!rx) return 1; const n=Math.floor(rx.t/rx.bit); if(n==0) return 0; if(n<=8) return (rx.c>>(n-1))&1; return 1; };
+  function pins(a){ // value seen on the pins
+    if(a===P1) return G(P1)&me.p1in;
+    if(a===P3){ let v=G(P3); if(!rxPin()) v&=~1; if(!me.int0) v&=~4; if(!me.int1) v&=~8; return v&255; }
+    return G(a);
+  }
+  function parity(){ let v=G(ACC); v^=v>>4; v^=v>>2; v^=v>>1; return v&1; }
+  function rd(a){ // direct read (pins)
+    if(a<128) return iram[a];
+    if(a===PSW) return (G(PSW)&0xFE)|parity();
+    if(a===SBUF) return rxData;
+    if(a===P1||a===P3) return pins(a);
+    return G(a);
+  }
+  const rmw=a=>(a===P1||a===P3)?G(a):rd(a); // read-modify-write uses the latch
+  function bitTime(){ const reload=256-G(TH1); return reload*((G(PCON)&0x80)?16:32); }
+  function wr(a,v){
+    v&=255;
+    if(a<128){ iram[a]=v; return; }
+    if(a===SBUF){ tx={c:v,left:bitTime()*10}; return; }
+    S(a,v);
+    if(a===IE||a===IP) block=true;
+  }
+  const ird=a=>a<128?iram[a]:0xFF, iwr=(a,v)=>{ if(a<128) iram[a]=v&255; };
+  const bank=()=>G(PSW)&0x18;
+  const R=n=>iram[bank()+n], setR=(n,v)=>{iram[bank()+n]=v&255};
+  const A=()=>G(ACC), setA=v=>S(ACC,v&255);
+  const CY=()=>G(PSW)>>7, setCY=v=>S(PSW,v?G(PSW)|0x80:G(PSW)&0x7F);
+  const fetch=()=>{ const v=code(me.pc); me.pc=(me.pc+1)&0xFFFF; return v; };
+  const rel=()=>{ const o=fetch(); return o>127?o-256:o; };
+  const jr=(c)=>{ const o=rel(); if(c) me.pc=(me.pc+o)&0xFFFF; };
+  const baddr=b=>b<128?0x20+(b>>3):b&0xF8;
+  const gbit=b=>(rd(baddr(b))>>(b&7))&1;
+  function sbit(b,v){ const a=baddr(b), m=1<<(b&7); const cur=a<128?iram[a]:(a===PSW?G(PSW):rmw(a)); wr(a, v?cur|m:cur&~m); }
+  const push=v=>{ const s=(G(SP)+1)&255; S(SP,s); iwr(s,v); };
+  const pop=()=>{ const s=G(SP); S(SP,(s-1)&255); return ird(s); };
+  const pushPC=()=>{ push(me.pc&255); push(me.pc>>8); };
+  const popPC=()=>{ const h=pop(); me.pc=(h<<8)|pop(); };
+  const dptr=()=>(G(DPH)<<8)|G(DPL), setDptr=v=>{ S(DPH,(v>>8)&255); S(DPL,v&255); };
+  function add(v,c){ const a=A(), r=a+v+c;
+    let p=G(PSW)&~0xC4; if(r>255)p|=0x80; if((a&15)+(v&15)+c>15)p|=0x40; if(~(a^v)&(a^r)&0x80)p|=4; S(PSW,p); setA(r); }
+  function sub(v){ const a=A(), c=CY(), r=a-v-c;
+    let p=G(PSW)&~0xC4; if(r<0)p|=0x80; if((a&15)-(v&15)-c<0)p|=0x40; if((a^v)&(a^r)&0x80)p|=4; S(PSW,p); setA(r); }
+  // operand for low nibble 4..F: 4 imm, 5 direct, 6-7 @Ri, 8-F Rn
+  const src=l=>l===4?fetch():l===5?rd(fetch()):l<8?ird(R(l&1)):R(l&7);
+  function exec(op){
+    const h=op>>4, l=op&15;
+    if((op&0x1F)===0x01){ const lo=fetch(); me.pc=(me.pc&0xF800)|((op&0xE0)<<3)|lo; return 2; }
+    if((op&0x1F)===0x11){ const lo=fetch(); pushPC(); me.pc=(me.pc&0xF800)|((op&0xE0)<<3)|lo; return 2; }
+    if(l>=4){
+      const cyc=l>=8?1:1;
+      switch(h){
+        case 0: case 1: { const d=h?-1:1;
+          if(l===4) setA(A()+d); else if(l===5){const a=fetch(); wr(a,rmw(a)+d);} else if(l<8){const p=R(l&1); iwr(p,ird(p)+d);} else setR(l&7,R(l&7)+d); return 1; }
+        case 2: add(src(l),0); return cyc;
+        case 3: add(src(l),CY()); return cyc;
+        case 4: setA(A()|src(l)); return 1;
+        case 5: setA(A()&src(l)); return 1;
+        case 6: setA(A()^src(l)); return 1;
+        case 7: { if(l===4){setA(fetch());return 1;} if(l===5){const a=fetch(); wr(a,fetch()); return 2;}
+          const v=fetch(); if(l<8) iwr(R(l&1),v); else setR(l&7,v); return 1; }
+        case 8: { if(l===4){ const a=A(), b=G(B); let p=G(PSW)&~0x84; if(b===0){p|=4;} else { setA(Math.floor(a/b)); S(B,a%b); } S(PSW,p); return 4; }
+          if(l===5){ const s=fetch(), d=fetch(); wr(d,rd(s)); return 2; }
+          const d=fetch(); wr(d, l<8?ird(R(l&1)):R(l&7)); return 2; }
+        case 9: sub(src(l)); return 1;
+        case 10: { if(l===4){ const r=A()*G(B); setA(r); S(B,r>>8); let p=G(PSW)&~0x84; if(r>255)p|=4; S(PSW,p); return 4; }
+          if(l===5) return 1;
+          const v=rd(fetch()); if(l<8) iwr(R(l&1),v); else setR(l&7,v); return 2; }
+        case 11: { let x,y;
+          if(l===4){x=A();y=fetch();} else if(l===5){x=A();y=rd(fetch());} else if(l<8){x=ird(R(l&1));y=fetch();} else {x=R(l&7);y=fetch();}
+          setCY(x<y); jr(x!==y); return 2; }
+        case 12: { if(l===4){ setA((A()<<4)|(A()>>4)); return 1; }
+          const a=A(); if(l===5){const d=fetch(); setA(rmw(d)); wr(d,a);} else if(l<8){const p=R(l&1); setA(ird(p)); iwr(p,a);} else {setA(R(l&7)); setR(l&7,a);} return 1; }
+        case 13: { if(l===4){ let a=A(), c=CY(); if((a&15)>9||(G(PSW)&0x40)) a+=6; if(a>255)c=1; if(((a>>4)&31)>9||c) a+=0x60; if(a>255)c=1; setA(a); setCY(c); return 1; }
+          if(l===5){ const d=fetch(), v=(rmw(d)-1)&255; wr(d,v); jr(v!==0); return 2; }
+          if(l<8){ const p=R(l&1), a=A(), m=ird(p); setA((a&0xF0)|(m&15)); iwr(p,(m&0xF0)|(a&15)); return 1; }
+          const v=(R(l&7)-1)&255; setR(l&7,v); jr(v!==0); return 2; }
+        case 14: if(l===4) setA(0); else setA(l===5?rd(fetch()):src(l)); return 1;
+        case 15: if(l===4) setA(~A()); else if(l===5) wr(fetch(),A()); else if(l<8) iwr(R(l&1),A()); else setR(l&7,A()); return 1;
+      }
+    }
+    switch(op){
+      case 0x00: return 1;
+      case 0x02: { const hi=fetch(), lo=fetch(); me.pc=(hi<<8)|lo; return 2; }
+      case 0x12: { const hi=fetch(), lo=fetch(); pushPC(); me.pc=(hi<<8)|lo; return 2; }
+      case 0x22: popPC(); return 2;
+      case 0x32: popPC(); if(inServ[1]) inServ[1]=false; else inServ[0]=false; block=true; return 2;
+      case 0x03: setA((A()>>1)|(A()<<7)); return 1;
+      case 0x13: { const c=A()&1; setA((A()>>1)|(CY()<<7)); setCY(c); return 1; }
+      case 0x23: setA((A()<<1)|(A()>>7)); return 1;
+      case 0x33: { const c=A()>>7; setA((A()<<1)|CY()); setCY(c); return 1; }
+      case 0x10: { const b=fetch(); const set=gbit(b); if(set) sbit(b,0); jr(set); return 2; }
+      case 0x20: { const b=fetch(); jr(gbit(b)); return 2; }
+      case 0x30: { const b=fetch(); jr(!gbit(b)); return 2; }
+      case 0x40: jr(CY()); return 2;
+      case 0x50: jr(!CY()); return 2;
+      case 0x60: jr(A()===0); return 2;
+      case 0x70: jr(A()!==0); return 2;
+      case 0x80: jr(true); return 2;
+      case 0x42: case 0x52: case 0x62: case 0x43: case 0x53: case 0x63: {
+        const d=fetch(), v=(op&1)?fetch():A(), x=rmw(d); wr(d, h===4?x|v:h===5?x&v:x^v); return (op&1)?2:1; }
+      case 0x72: setCY(CY()|gbit(fetch())); return 2;
+      case 0x82: setCY(CY()&gbit(fetch())); return 2;
+      case 0xA0: setCY(CY()|(gbit(fetch())^1)); return 2;
+      case 0xB0: setCY(CY()&(gbit(fetch())^1)); return 2;
+      case 0x92: sbit(fetch(),CY()); return 2;
+      case 0xA2: setCY(gbit(fetch())); return 1;
+      case 0xB2: { const b=fetch(), a=baddr(b), cur=a<128?iram[a]:rmw(a); sbit(b,!((cur>>(b&7))&1)); return 1; }
+      case 0xB3: setCY(!CY()); return 1;
+      case 0xC2: sbit(fetch(),0); return 1;
+      case 0xD2: sbit(fetch(),1); return 1;
+      case 0xC3: setCY(0); return 1;
+      case 0xD3: setCY(1); return 1;
+      case 0x73: me.pc=(A()+dptr())&0xFFFF; return 2;
+      case 0x83: setA(code((A()+me.pc)&0xFFFF)); return 2;
+      case 0x93: setA(code((A()+dptr())&0xFFFF)); return 2;
+      case 0x90: { S(DPH,fetch()); S(DPL,fetch()); return 2; }
+      case 0xA3: setDptr(dptr()+1); return 2;
+      case 0xC0: push(rd(fetch())); return 2;
+      case 0xD0: { const d=fetch(); wr(d,pop()); return 2; }
+      case 0xE0: setA(xrd(dptr())); return 2;
+      case 0xE2: case 0xE3: setA(xrd((G(P2)<<8)|R(op&1))); return 2;
+      case 0xF0: xwr(dptr(),A()); return 2;
+      case 0xF2: case 0xF3: xwr((G(P2)<<8)|R(op&1),A()); return 2;
+    }
+    return 1;
+  }
+  function timer(n,cyc){
+    const mode=(G(TMOD)>>(n*4))&3, ctl=(G(TMOD)>>(n*4))&15, tl=n?TL1:TL0, th=n?TH1:TH0;
+    const run=G(TCON)&(n?0x40:0x10), tf=n?0x80:0x20;
+    if(!run||(ctl&4)) return; if((ctl&8)&&!(n?me.int1:me.int0)) return;
+    for(let i=0;i<cyc;i++){
+      let ov=false;
+      if(mode===2){ let v=G(tl)+1; if(v>255){v=G(th);ov=true;} S(tl,v); }
+      else if(mode===3){ if(n) return; let v=G(tl)+1; if(v>255){v=0;ov=true;} S(tl,v); }
+      else { const lim=mode===0?32:256; let lo=G(tl)+1; if(lo>=lim){ lo=0; let hi=G(th)+1; if(hi>255){hi=0;ov=true;} S(th,hi); } S(tl,lo); }
+      if(ov) S(TCON,G(TCON)|tf);
+    }
+    if(n===0&&mode===3&&(G(TCON)&0x40)){ for(let i=0;i<cyc;i++){ let v=G(TH0)+1; if(v>255){v=0;S(TCON,G(TCON)|0x80);} S(TH0,v);} }
+  }
+  function serial(cyc){
+    if(tx){ tx.left-=cyc; if(tx.left<=0){ const c=tx.c; tx=null; S(SCON,G(SCON)|2); if(me.onTx) me.onTx(c); } }
+    if(rx){ rx.t+=cyc; if(!rx.done&&rx.t>=rx.bit*9.5){ rx.done=true; if((G(SCON)&0x10)&&!(G(SCON)&1)){ rxData=rx.c; S(SCON,G(SCON)|1); } }
+      if(rx.t>=rx.bit*12) rx=null; }
+    else if(rxQ.length&&!(G(SCON)&1)) rx={c:rxQ.shift(),t:0,bit:96,done:false}; // 9600 baud at 11.0592 MHz
+  }
+  let last0=1,last1=1;
+  function interrupts(){
+    let t=G(TCON);
+    if(t&1){ if(last0&&!me.int0) t|=2; } else t=me.int0?t&~2:t|2;
+    if(t&4){ if(last1&&!me.int1) t|=8; } else t=me.int1?t&~8:t|8;
+    last0=me.int0; last1=me.int1; S(TCON,t);
+    if(block){ block=false; return 0; }
+    const ie=G(IE); if(!(ie&0x80)) return 0;
+    const pend=[t&2, t&0x20, t&8, t&0x80, G(SCON)&3];
+    for(let pr=1;pr>=0;pr--){
+      if(inServ[1]||(pr===0&&inServ[0])) return 0;
+      for(let i=0;i<5;i++){
+        if(!pend[i]||!(ie&(1<<i))||((G(IP)>>i)&1)!==pr) continue;
+        inServ[pr]=true;
+        if(i===1) S(TCON,t&~0x20); if(i===3) S(TCON,t&~0x80); if(i===0&&(t&1)) S(TCON,t&~2); if(i===2&&(t&4)) S(TCON,t&~8);
+        pushPC(); me.pc=3+i*8; return 2;
+      }
+    }
+    return 0;
+  }
+  me.step=function(){
+    let c=exec(fetch());
+    timer(0,c); timer(1,c); serial(c);
+    const ic=interrupts(); if(ic){ timer(0,ic); timer(1,ic); serial(ic); c+=ic; }
+    me.cycles+=c; return c;
+  };
+  me.run=function(n){ let d=0; while(d<n) d+=me.step(); return d; };
+  me.powerOn(); return me;
+}
+
+const ROM=new Uint8Array(8192).fill(0xFF), DEMOS={"lander.bas": "10 REM LUNAR LANDER\n20 H=500 : V=50 : F=250\n30 PRINT \"LAND AT 5 M/S OR SLOWER. BURN 0 TO 30 FUEL PER TURN.\"\n40 PRINT \"HEIGHT\",TAB(10),\"SPEED\",TAB(20),\"FUEL\"\n50 PRINT INT(H),TAB(10),INT(V),TAB(20),INT(F),\n60 INPUT \"  BURN \",B\n70 IF B<0 THEN B=0\n80 IF B>30 THEN B=30\n90 IF B>F THEN B=F\n100 F=F-B\n110 W=V+5-B*.5\n120 H=H-(V+W)/2 : V=W\n130 IF H>0 THEN 50\n140 PRINT \"TOUCHDOWN AT\",INT(V),\"M/S\"\n150 IF V<=5 THEN PRINT \"THE EAGLE HAS LANDED.\" : END\n155 PRINT \"YOU MADE A NEW CRATER.\"\n160 END", "life1d.bas": "10 REM 1D LIFE - AFTER DAVE LOVETT'S 1DLIFE.BAS, RULES BY JON MILLEN\n20 REM NEIGHBORS = 2 CELLS EACH SIDE\n30 REM LIVE CELL SURVIVES WITH 2 OR 4, EMPTY CELL IS BORN WITH 2 OR 3\n40 DIM X(68),Y(68)\n50 FOR I=0 TO 68 : X(I)=0 : Y(I)=0 : IF RND>.5 THEN X(I)=1\n60 NEXT I\n70 FOR I=2 TO 66\n80 IF X(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n90 NEXT I\n100 PRINT\n110 FOR T=0 TO 25\n120 FOR I=2 TO 66\n130 C=X(I-2)+X(I-1)+X(I+1)+X(I+2)\n140 Y(I)=0\n150 IF C=2 THEN Y(I)=1\n160 IF X(I)=1.AND.C=4 THEN Y(I)=1\n170 IF X(I)=0.AND.C=3 THEN Y(I)=1\n180 NEXT I\n190 FOR I=0 TO 68 : X(I)=Y(I) : NEXT I\n195 FOR I=2 TO 66\n200 IF X(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n210 NEXT I\n220 PRINT\n230 NEXT T\n240 PRINT \"---------------- NEW SEED ----------------\"\n250 GOTO 50", "machine-code.bas": "10 REM BASIC VS MACHINE CODE: COUNT TO 255 ON PORT 1\n20 MTOP=6FFFH\n30 FOR I=0 TO 19 : READ B : XBY(7000H+I)=B : NEXT I\n40 CLOCK1 : TIME=0\n50 FOR I=0 TO 255 : PORT1=I : NEXT I\n60 PRINT \"BASIC:       \",TIME,\"SECONDS WITH NO DELAY\"\n70 PRINT \"MACHINE CODE: STARTING\"\n80 TIME=0\n90 CALL 7000H\n100 PRINT \"MACHINE CODE:\",TIME,\"SECONDS WITH 20 DELAY LOOPS PER STEP\"\n1000 DATA 116,0,245,144,117,25,20,117\n1010 DATA 24,0,213,24,253,213,25,247\n1020 DATA 4,112,239,34", "mandelbrot.bas": "10 REM MANDELBROT IN FLOATING POINT\n20 STRING 20,11\n30 $(0)=\" .:-=+*#%@\"\n40 TIME=0 : CLOCK1\n50 FOR Y=-10 TO 10\n60 FOR X=0 TO 59\n70 U=X*.0517-2.1 : V=Y*.11\n80 A=0 : B=0 : I=0\n90 T=A*A-B*B+U : B=2*A*B+V : A=T\n100 I=I+1\n110 IF A*A+B*B>4 THEN 130\n120 IF I<10 THEN 90\n130 PRINT CHR($(0),I),\n140 NEXT X\n150 PRINT\n160 NEXT Y\n170 PRINT \"SECONDS:\",TIME", "maze.bas": "10 REM ENDLESS MAZE - CTRL-C TO STOP\n20 FOR I=1 TO 64\n30 IF RND>.5 THEN PRINT \"/\", ELSE PRINT CHR(92),\n40 NEXT I\n50 PRINT\n60 GOTO 20", "primes.bas": "10 REM SIEVE OF ERATOSTHENES IN EXTERNAL RAM\n20 MTOP=6FFFH\n30 S=7000H : N=1000 : C=0\n40 TIME=0 : CLOCK1\n50 FOR I=0 TO N : XBY(S+I)=0 : NEXT I\n60 FOR I=2 TO N\n70 IF XBY(S+I)=1 THEN 120\n80 PRINT I,\n90 C=C+1\n100 IF I*I>N THEN 120\n110 FOR J=I*I TO N STEP I : XBY(S+J)=1 : NEXT J\n120 NEXT I\n130 PRINT\n140 PRINT C,\"PRIMES IN\",TIME,\"SECONDS\"", "reaction.bas": "10 REM REACTION TIMER - PRESS INT1 WHEN IT SAYS GO\n20 CLOCK1 : PORT1=0\n30 PRINT \"GET READY...\"\n40 W=200+INT(RND*600)\n50 FOR D=1 TO W : NEXT D\n60 F=0 : ONEX1 200\n70 PORT1=255 : TIME=0 : PRINT \"GO!\"\n80 IF F=0 THEN 80\n90 PRINT \"YOUR TIME:\",T,\"SECONDS\"\n100 PORT1=0\n110 FOR D=1 TO 500 : NEXT D\n120 GOTO 30\n200 T=TIME : F=1\n210 RETI", "scanner.bas": "10 REM LARSON SCANNER ON PORT 1 - CTRL-C TO STOP\n20 B=1\n30 FOR I=1 TO 7 : GOSUB 100 : B=B*2 : NEXT I\n40 FOR I=1 TO 7 : GOSUB 100 : B=B/2 : NEXT I\n50 GOTO 30\n100 PORT1=B\n110 FOR D=1 TO 30 : NEXT D\n120 RETURN", "sierpinski.bas": "10 REM RULE 90 CELLULAR AUTOMATON\n20 DIM C(64),N(64)\n30 C(32)=1\n40 FOR G=1 TO 32\n50 FOR I=1 TO 63\n60 IF C(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n70 N(I)=C(I-1).XOR.C(I+1)\n80 NEXT I\n90 PRINT\n100 FOR I=1 TO 63 : C(I)=N(I) : NEXT I\n110 NEXT G", "sinewave.bas": "10 REM SCROLLING SINE WAVES - CTRL-C TO STOP\n20 A=0\n30 P=INT(32+30*SIN(A))\n40 Q=INT(32+30*SIN(A*.5+2))\n50 IF P>Q THEN T=P : P=Q : Q=T\n60 PRINT TAB(P),\"*\",\n70 IF Q>P THEN PRINT TAB(Q),\"+\",\n80 PRINT\n90 A=A+.2\n100 GOTO 30"};
+let loaded=false;
+const $=id=>document.getElementById(id), term=$('term');
+let b=Board(ROM), lines=[''], col=0, dirty=true, queue=[], waitPrompt=0, gap=0, tail='';
+function putc(c){
+  tail=(tail+String.fromCharCode(c)).slice(-4);
+  let y=lines.length-1;
+  if(c===13) col=0;
+  else if(c===10){ lines.push(' '.repeat(col)); if(lines.length>2000) lines.shift(); }
+  else if(c===8) col=Math.max(0,col-1);
+  else if(c>=32&&c<127){ const s=lines[y].padEnd(col); lines[y]=s.slice(0,col)+String.fromCharCode(c)+s.slice(col+1); col++; if(col>=80){lines.push('');col=0;} }
+  dirty=true;
+}
+b.onTx=putc;
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function draw(){
+  if(!dirty) return; dirty=false;
+  const last=lines[lines.length-1].padEnd(col+1);
+  term.innerHTML=esc(lines.slice(0,-1).join('\n'))+(lines.length>1?'\n':'')+esc(last.slice(0,col))+'<span id="cur">'+esc(last[col])+'</span>'+esc(last.slice(col+1));
+  term.scrollTop=term.scrollHeight;
+}
+function load(text){ for(const l of text.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n')){ for(const ch of l) queue.push(ch.charCodeAt(0)&127); queue.push(13); } term.focus(); }
+function pump(cycles){ // one character at a time; after Enter, wait for BASIC to answer
+  let done=0;
+  while(done<cycles){
+    done+=b.run(500);
+    if(!queue.length||b.rxBusy()) continue;
+    if(waitPrompt){ waitPrompt+=500; if(!(waitPrompt>20000&&/(>|\? |: )$/.test(tail))&&waitPrompt<1400000) continue; waitPrompt=0; }
+    gap+=500; if(gap<3000) continue; gap=0;
+    const c=queue.shift(); b.send(c); if(c===13){ waitPrompt=1; tail=''; }
+  }
+}
+let prev=performance.now();
+function frame(now){
+  const dt=Math.min(now-prev,50); prev=now;
+  if(loaded) pump(dt*921.6*($('turbo').checked?10:1));
+  const v=b.sfr[0x10]&b.p1in; leds.forEach((l,i)=>l.classList.toggle('on',!!((v>>i)&1)));
+  $('status').textContent=queue.length?'Sending: '+queue.length+' characters left':'';
+  draw(); requestAnimationFrame(frame);
+}
+const leds=[];
+for(let i=7;i>=0;i--){
+  const d=document.createElement('span'); d.className='pin';
+  d.innerHTML='<span class="led"></span>P1.'+i+'<input type="checkbox" checked>';
+  d.querySelector('input').onchange=e=>{ b.p1in=e.target.checked?b.p1in|(1<<i):b.p1in&~(1<<i); };
+  leds[i]=d.querySelector('.led'); $('pins').appendChild(d);
+}
+term.addEventListener('keydown',e=>{
+  let c=null;
+  if(e.ctrlKey&&e.key.toLowerCase()==='c'&&String(getSelection())) return;
+  if(e.ctrlKey&&/^[a-z]$/i.test(e.key)){ if(e.key.toLowerCase()==='v') return; c=e.key.toUpperCase().charCodeAt(0)-64; if(c===3) queue=[]; }
+  else if(e.metaKey||e.altKey||e.ctrlKey) return;
+  else if(e.key==='Enter') c=13; else if(e.key==='Backspace') c=127; else if(e.key==='Escape') c=27;
+  else if(e.key.length===1&&e.key.charCodeAt(0)<127) c=e.key.charCodeAt(0);
+  if(c===null) return;
+  e.preventDefault(); waitPrompt=0; b.send(c);
+});
+term.addEventListener('paste',e=>{ e.preventDefault(); load(e.clipboardData.getData('text')); });
+function restart(hard){ queue=[]; waitPrompt=0; if(hard){ b.powerOn(); lines=['']; col=0; } else b.reset(); dirty=true; term.focus(); }
+$('reset').onclick=()=>restart(false);
+$('power').onclick=()=>restart(true);
+$('brk').onclick=()=>{ queue=[]; b.send(3); term.focus(); };
+for(const n in DEMOS) $('demo').add(new Option(n,n));
+$('demo').onchange=e=>{ if(e.target.value) load('NEW\n'+DEMOS[e.target.value]); e.target.value=''; };
+function useRom(bytes){
+  if(bytes.length!==8192){ alert('Expected an 8192-byte ROM image.'); return; }
+  ROM.set(bytes); loaded=true; $('romrow').hidden=true; restart(true);
+}
+$('rom').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const a=new Uint8Array(await f.arrayBuffer()); useRom(a);
+  if(loaded) try{ localStorage.setItem('rom8031',JSON.stringify([...a])); }catch(x){} };
+try{ const s=localStorage.getItem('rom8031'); if(s) useRom(Uint8Array.from(JSON.parse(s))); }catch(x){}
+$('file').onchange=async e=>{ const f=e.target.files[0]; if(f) load(await f.text()); e.target.value=''; };
+$('save').onclick=()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/plain'})); a.download='8031 session.txt'; a.click(); };
+for(const n of [0,1]){ const el=$('i'+n), set=v=>{ b['int'+n]=v; };
+  el.onpointerdown=()=>set(0); el.onpointerup=el.onpointerleave=el.onpointercancel=()=>set(1); }
+term.focus(); requestAnimationFrame(frame);
+</script></body></html>
