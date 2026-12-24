@@ -38,7 +38,7 @@ function Board(rom){
   const iram=new Uint8Array(128), sfr=new Uint8Array(128), xram=new Uint8Array(32768);
   const ACC=0xE0,B=0xF0,PSW=0xD0,SP=0x81,DPL=0x82,DPH=0x83,PCON=0x87,TCON=0x88,TMOD=0x89,TL0=0x8A,TL1=0x8B,TH0=0x8C,TH1=0x8D,
         P1=0x90,SCON=0x98,SBUF=0x99,P2=0xA0,IE=0xA8,P3=0xB0,IP=0xB8;
-  const me={pc:0,cycles:0,iram,sfr,xram,onTx:null,p1in:0xFF,int0:1,int1:1};
+  const me={pc:0,cycles:0,iram,sfr,xram,onTx:null,p1in:0xFF,p1seen:0,int0:1,int1:1};
   let inServ=[false,false], block=false;
   let rxQ=[], rx=null, rxData=0, tx=null, t1ovf=0;
   const G=a=>sfr[a-128], S=(a,v)=>{sfr[a-128]=v};
@@ -69,6 +69,7 @@ function Board(rom){
     if(a<128){ iram[a]=v; return; }
     if(a===SBUF){ tx={c:v,left:bitTime()*10}; return; }
     S(a,v);
+    if(a===P1) me.p1seen|=v; // remember short pulses for the display
     if(a===IE||a===IP) block=true;
   }
   const ird=a=>a<128?iram[a]:0xFF, iwr=(a,v)=>{ if(a<128) iram[a]=v&255; };
@@ -260,11 +261,12 @@ let prev=performance.now();
 function frame(now){
   const dt=Math.min(now-prev,50); prev=now;
   if(loaded) pump(dt*921.6*($('turbo').checked?10:1));
-  const v=b.sfr[0x10]&b.p1in; leds.forEach((l,i)=>l.classList.toggle('on',!!((v>>i)&1)));
+  const v=(b.sfr[0x10]|b.p1seen)&b.p1in; b.p1seen=0; // a pulse stays lit for at least 70 ms
+  leds.forEach((l,i)=>{ if((v>>i)&1) until[i]=now+70; l.classList.toggle('on',now<until[i]&&!!((b.p1in>>i)&1)); });
   $('status').textContent=queue.length?'Sending: '+queue.length+' characters left':'';
   draw(); requestAnimationFrame(frame);
 }
-const leds=[];
+const leds=[], until=[0,0,0,0,0,0,0,0];
 for(let i=7;i>=0;i--){
   const d=document.createElement('span'); d.className='pin';
   d.innerHTML='<span class="led"></span>P1.'+i+'<input type="checkbox" checked>';
