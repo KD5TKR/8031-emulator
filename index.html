@@ -228,9 +228,9 @@ function Board(rom){
 const ROM=new Uint8Array(8192).fill(0xFF), DEMOS={"lander.bas": "10 REM LUNAR LANDER\n20 H=500 : V=50 : F=250\n30 PRINT \"LAND AT 5 M/S OR SLOWER. BURN 0 TO 30 FUEL PER TURN.\"\n40 PRINT \"HEIGHT\",TAB(10),\"SPEED\",TAB(20),\"FUEL\"\n50 PRINT INT(H),TAB(10),INT(V),TAB(20),INT(F),\n60 INPUT \"  BURN \",B\n70 IF B<0 THEN B=0\n80 IF B>30 THEN B=30\n90 IF B>F THEN B=F\n100 F=F-B\n110 W=V+5-B*.5\n120 H=H-(V+W)/2 : V=W\n130 IF H>0 THEN 50\n140 PRINT \"TOUCHDOWN AT\",INT(V),\"M/S\"\n150 IF V<=5 THEN PRINT \"THE EAGLE HAS LANDED.\" : END\n155 PRINT \"YOU MADE A NEW CRATER.\"\n160 END", "life1d.bas": "10 REM 1D LIFE - AFTER DAVE LOVETT'S 1DLIFE.BAS, RULES BY JON MILLEN\n20 REM NEIGHBORS = 2 CELLS EACH SIDE\n30 REM LIVE CELL SURVIVES WITH 2 OR 4, EMPTY CELL IS BORN WITH 2 OR 3\n40 DIM X(68),Y(68)\n50 FOR I=0 TO 68 : X(I)=0 : Y(I)=0 : IF RND>.5 THEN X(I)=1\n60 NEXT I\n70 FOR I=2 TO 66\n80 IF X(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n90 NEXT I\n100 PRINT\n110 FOR T=0 TO 25\n120 FOR I=2 TO 66\n130 C=X(I-2)+X(I-1)+X(I+1)+X(I+2)\n140 Y(I)=0\n150 IF C=2 THEN Y(I)=1\n160 IF X(I)=1.AND.C=4 THEN Y(I)=1\n170 IF X(I)=0.AND.C=3 THEN Y(I)=1\n180 NEXT I\n190 FOR I=0 TO 68 : X(I)=Y(I) : NEXT I\n195 FOR I=2 TO 66\n200 IF X(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n210 NEXT I\n220 PRINT\n230 NEXT T\n240 PRINT \"---------------- NEW SEED ----------------\"\n250 GOTO 50", "machine-code.bas": "10 REM BASIC VS MACHINE CODE: COUNT TO 255 ON PORT 1\n20 MTOP=6FFFH\n30 FOR I=0 TO 19 : READ B : XBY(7000H+I)=B : NEXT I\n40 CLOCK1 : TIME=0\n50 FOR I=0 TO 255 : PORT1=I : NEXT I\n60 PRINT \"BASIC:       \",TIME,\"SECONDS WITH NO DELAY\"\n70 PRINT \"MACHINE CODE: STARTING\"\n80 TIME=0\n90 CALL 7000H\n100 PRINT \"MACHINE CODE:\",TIME,\"SECONDS WITH 20 DELAY LOOPS PER STEP\"\n1000 DATA 116,0,245,144,117,25,20,117\n1010 DATA 24,0,213,24,253,213,25,247\n1020 DATA 4,112,239,34", "mandelbrot.bas": "10 REM MANDELBROT IN FLOATING POINT\n20 STRING 20,11\n30 $(0)=\" .:-=+*#%@\"\n40 TIME=0 : CLOCK1\n50 FOR Y=-10 TO 10\n60 FOR X=0 TO 59\n70 U=X*.0517-2.1 : V=Y*.11\n80 A=0 : B=0 : I=0\n90 T=A*A-B*B+U : B=2*A*B+V : A=T\n100 I=I+1\n110 IF A*A+B*B>4 THEN 130\n120 IF I<10 THEN 90\n130 PRINT CHR($(0),I),\n140 NEXT X\n150 PRINT\n160 NEXT Y\n170 PRINT \"SECONDS:\",TIME", "maze.bas": "10 REM ENDLESS MAZE - CTRL-C TO STOP\n20 FOR I=1 TO 64\n30 IF RND>.5 THEN PRINT \"/\", ELSE PRINT CHR(92),\n40 NEXT I\n50 PRINT\n60 GOTO 20", "primes.bas": "10 REM SIEVE OF ERATOSTHENES IN EXTERNAL RAM\n20 MTOP=6FFFH\n30 S=7000H : N=1000 : C=0\n40 TIME=0 : CLOCK1\n50 FOR I=0 TO N : XBY(S+I)=0 : NEXT I\n60 FOR I=2 TO N\n70 IF XBY(S+I)=1 THEN 120\n80 PRINT I,\n90 C=C+1\n100 IF I*I>N THEN 120\n110 FOR J=I*I TO N STEP I : XBY(S+J)=1 : NEXT J\n120 NEXT I\n130 PRINT\n140 PRINT C,\"PRIMES IN\",TIME,\"SECONDS\"", "reaction.bas": "10 REM REACTION TIMER - PRESS INT1 WHEN IT SAYS GO\n20 CLOCK1 : PORT1=0\n30 PRINT \"GET READY...\"\n40 W=200+INT(RND*600)\n50 FOR D=1 TO W : NEXT D\n60 F=0 : ONEX1 200\n70 PORT1=255 : TIME=0 : PRINT \"GO!\"\n80 IF F=0 THEN 80\n90 PRINT \"YOUR TIME:\",T,\"SECONDS\"\n100 PORT1=0\n110 FOR D=1 TO 500 : NEXT D\n120 GOTO 30\n200 T=TIME : F=1\n210 RETI", "scanner.bas": "10 REM LARSON SCANNER ON PORT 1 - CTRL-C TO STOP\n20 B=1\n30 FOR I=1 TO 7 : GOSUB 100 : B=B*2 : NEXT I\n40 FOR I=1 TO 7 : GOSUB 100 : B=B/2 : NEXT I\n50 GOTO 30\n100 PORT1=B\n110 FOR D=1 TO 30 : NEXT D\n120 RETURN", "sierpinski.bas": "10 REM RULE 90 CELLULAR AUTOMATON\n20 DIM C(64),N(64)\n30 C(32)=1\n40 FOR G=1 TO 32\n50 FOR I=1 TO 63\n60 IF C(I)=1 THEN PRINT \"*\", ELSE PRINT \" \",\n70 N(I)=C(I-1).XOR.C(I+1)\n80 NEXT I\n90 PRINT\n100 FOR I=1 TO 63 : C(I)=N(I) : NEXT I\n110 NEXT G", "sinewave.bas": "10 REM SCROLLING SINE WAVES - CTRL-C TO STOP\n20 A=0\n30 P=INT(32+30*SIN(A))\n40 Q=INT(32+30*SIN(A*.5+2))\n50 IF P>Q THEN T=P : P=Q : Q=T\n60 PRINT TAB(P),\"*\",\n70 IF Q>P THEN PRINT TAB(Q),\"+\",\n80 PRINT\n90 A=A+.2\n100 GOTO 30"};
 let loaded=false;
 const $=id=>document.getElementById(id), term=$('term');
-let b=Board(ROM), lines=[''], col=0, dirty=true, queue=[], waitPrompt=0, gap=0, tail='';
+let b=Board(ROM), lines=[''], col=0, dirty=true, queue=[], waitPrompt=0, gap=0, tail='', started=false;
 function putc(c){
-  tail=(tail+String.fromCharCode(c)).slice(-4);
+  tail=(tail+String.fromCharCode(c)).slice(-4); if(c===62) started=true; // '>' prompt seen
   let y=lines.length-1;
   if(c===13) col=0;
   else if(c===10){ lines.push(' '.repeat(col)); if(lines.length>2000) lines.shift(); }
@@ -246,7 +246,12 @@ function draw(){
   term.innerHTML=esc(lines.slice(0,-1).join('\n'))+(lines.length>1?'\n':'')+esc(last.slice(0,col))+'<span id="cur">'+esc(last[col])+'</span>'+esc(last.slice(col+1));
   term.scrollTop=term.scrollHeight;
 }
-function load(text){ for(const l of text.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n')){ for(const ch of l) queue.push(ch.charCodeAt(0)&127); queue.push(13); } term.focus(); }
+// Web pages and word processors swap in long dashes and curly quotes. Make pasted text plain ASCII:
+// anything else could reach BASIC as a control code (a long dash cut to 7 bits is Ctrl-S, which halts output).
+function plain(t){ return t.replace(/[\u2010-\u2015\u2212]/g,'-').replace(/[\u2018\u2019\u2032]/g,"'").replace(/[\u201C\u201D\u2033]/g,'"')
+  .replace(/[\t\u00A0\u2000-\u200A\u202F\u3000]/g,' ').replace(/[\u2028\u2029]/g,'\n').replace(/[^\x20-\x7E\r\n]/g,''); }
+function load(text){ if(!started) queue.push(32); // BASIC needs a space first to set its baud rate
+  for(const l of plain(text).replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n')){ for(const ch of l) queue.push(ch.charCodeAt(0)); queue.push(13); } term.focus(); }
 function pump(cycles){ // one character at a time; after Enter, wait for BASIC to answer
   let done=0;
   while(done<cycles){
@@ -254,7 +259,7 @@ function pump(cycles){ // one character at a time; after Enter, wait for BASIC t
     if(!queue.length||b.rxBusy()) continue;
     if(waitPrompt){ waitPrompt+=500; if(!(waitPrompt>20000&&/(>|\? |: )$/.test(tail))&&waitPrompt<1400000) continue; waitPrompt=0; }
     gap+=500; if(gap<3000) continue; gap=0;
-    const c=queue.shift(); b.send(c); if(c===13){ waitPrompt=1; tail=''; }
+    const c=queue.shift(); b.send(c); if(c===13||!started){ waitPrompt=1; tail=''; }
   }
 }
 let prev=performance.now();
@@ -284,7 +289,7 @@ term.addEventListener('keydown',e=>{
   e.preventDefault(); waitPrompt=0; b.send(c);
 });
 term.addEventListener('paste',e=>{ e.preventDefault(); load(e.clipboardData.getData('text')); });
-function restart(hard){ queue=[]; waitPrompt=0; if(hard){ b.powerOn(); lines=['']; col=0; } else b.reset(); dirty=true; term.focus(); }
+function restart(hard){ queue=[]; waitPrompt=0; started=false; if(hard){ b.powerOn(); lines=['']; col=0; } else b.reset(); dirty=true; term.focus(); }
 $('reset').onclick=()=>restart(false);
 $('power').onclick=()=>restart(true);
 $('brk').onclick=()=>{ queue=[]; b.send(3); term.focus(); };
